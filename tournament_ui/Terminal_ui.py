@@ -85,7 +85,7 @@ class DataGenApp(App):
                 yield Label("Duration per run (seconds)")
                 yield Input("60", type="integer", id="duration")
                 yield Label("Output folder")
-                yield Input("captures", id="outdir")
+                yield Input("../netgen/groundtruth/captures", id="outdir")
                 with Horizontal(id="buttons"):
                     yield Button("Start", variant="success", id="start")
                     yield Button("Stop", variant="error", id="stop", disabled=True)
