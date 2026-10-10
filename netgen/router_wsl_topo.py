@@ -17,6 +17,13 @@ WSL gets a real interface (root-eth0, 172.16.0.2/24) directly on r0's
 need the Windows-side route if you want to reach these hosts from
 Windows/laptop rather than from inside the WSL shell itself.
 
+Packet capture: instead of a single `tcpdump -i any` on r0 (which produces
+"Linux cooked v2" / SLL2 framing that tools like NFStream can't parse), we
+run one tcpdump per real interface on r0 (r0-eth0 .. r0-ethN), each of which
+captures proper Ethernet framing, then merge them into one chronological
+pcap with `mergecap` once the run stops. Requires `mergecap` (ships with
+Wireshark/tshark): `sudo apt install wireshark-common` if missing.
+
 Examples:
     sudo python3 router_wsl_topo.py                       # same as before: 4 switches x 3 hosts, CLI at the end
     sudo python3 router_wsl_topo.py --switches 6 --hosts-per-switch 2,4,3,3,5,2
@@ -30,6 +37,7 @@ Then, in a SEPARATE WSL terminal (not the Mininet CLI):
 import argparse
 import os
 import signal
+import subprocess
 import sys
 import time
 
@@ -172,6 +180,13 @@ def run(args):
     print(f'\nWSL side is now on 172.16.0.2/24 via root-eth0, with routes to '
           f'10.0.1.0/24 ... 10.0.{args.switches}.0/24 via r0.')
 
+    # Interfaces on r0 to capture: r0-eth0 (WSL spoke) through r0-ethN (one per switch).
+    # Captured individually (real Ethernet framing) instead of `-i any`
+    # (which produces unparsable-by-NFStream "Linux cooked v2" framing),
+    # then merged into one chronological pcap once the run stops.
+    capture_ifaces = [f'r0-eth{i}' for i in range(0, args.switches + 1)]
+    temp_captures = [os.path.join(args.output, f'_tmp_{iface}.pcap') for iface in capture_ifaces]
+
     try:
         os.chmod(SERVER_SCRIPT, 0o755)
         os.chmod(CLIENT_SCRIPT, 0o755)
@@ -183,10 +198,11 @@ def run(args):
         server_node.cmd(f'{SERVER_SCRIPT} > /tmp/{args.server_host}_server.log 2>&1 &')
         time.sleep(2)  # give http/iperf servers a moment to bind before clients hit them
 
-        print(f'Starting packet capture on r0 (all interfaces) -> {capture_file}')
-        # -Z root: keep tcpdump from dropping to the "tcpdump" user, which can't
-        # write into your home or /mnt/c folders.
-        r0.cmd(f'tcpdump -Z root -i any -w {capture_file} &')
+        print(f'Starting packet capture on r0 interfaces {capture_ifaces} -> merging into {capture_file}')
+        for iface, tmp in zip(capture_ifaces, temp_captures):
+            # -Z root: keep tcpdump from dropping to the "tcpdump" user, which can't
+            # write into your home or /mnt/c folders.
+            r0.cmd(f'tcpdump -Z root -i {iface} -w {tmp} &')
         time.sleep(1)  # let tcpdump attach before traffic starts flowing
 
         print(f'Starting client_script.py on every host except {args.server_host}...')
@@ -216,6 +232,16 @@ def run(args):
         print('\nStopping capture and traffic generators...')
         r0.cmd('pkill -SIGTERM tcpdump')
         time.sleep(1)  # let tcpdump flush and close the pcap cleanly
+
+        existing = [t for t in temp_captures if os.path.exists(t) and os.path.getsize(t) > 24]
+        if existing:
+            print(f'Merging {len(existing)} per-interface captures -> {capture_file}')
+            subprocess.run(['mergecap', '-w', capture_file] + existing, check=True)
+            for t in existing:
+                os.remove(t)
+        else:
+            print('WARNING: no per-interface capture files found to merge')
+
         for host in net.hosts:
             host.cmd('pkill -f client_script.py')
             host.cmd('pkill -f server_script.sh')
