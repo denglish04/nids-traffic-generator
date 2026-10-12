@@ -24,10 +24,17 @@ captures proper Ethernet framing, then merge them into one chronological
 pcap with `mergecap` once the run stops. Requires `mergecap` (ships with
 Wireshark/tshark): `sudo apt install wireshark-common` if missing.
 
+Traffic: every sXhY host except --server-host runs client_script.py
+(benign HTTP + iperf3 traffic) against the server for --duration seconds.
+r0 itself never runs client/server traffic -- it's the router, not an
+endpoint. This script generates benign traffic only; run whatever attack
+you want separately (e.g. from a second WSL terminal, same as before) and
+label it yourself against the resulting pcap's timestamps.
+
 Examples:
-    sudo python3 router_wsl_topo.py                       # same as before: 4 switches x 3 hosts, CLI at the end
+    sudo python3 router_wsl_topo.py                       # 4 switches x 3 hosts, CLI at the end
     sudo python3 router_wsl_topo.py --switches 6 --hosts-per-switch 2,4,3,3,5,2
-    sudo python3 router_wsl_topo.py --attacks GET,SYN --duration 120 --headless
+    sudo python3 router_wsl_topo.py --duration 120 --headless
 
 Then, in a SEPARATE WSL terminal (not the Mininet CLI):
     ip addr show root-eth0        # confirm 172.16.0.2/24 is there
@@ -54,15 +61,12 @@ CLIENT_SCRIPT = os.path.join(BASE_DIR, 'client_script.py')
 
 def parse_args():
     p = argparse.ArgumentParser(
-        description='Routed Mininet topology with benign traffic, optional attacks, and pcap capture.')
+        description='Routed Mininet topology with benign traffic and pcap capture.')
     p.add_argument('--switches', type=int, default=4,
                    help='number of switches / subnets (10.0.1.0/24 ... 10.0.N.0/24). Default 4.')
     p.add_argument('--hosts-per-switch', default='3',
                    help='hosts per switch: one number for all switches ("3") or a '
                         'comma list with one entry per switch ("3,5,2,4"). Default 3.')
-    p.add_argument('--attacks', default='',
-                   help='comma-separated attack names to launch (e.g. GET,SYN,UDP). '
-                        'Empty = benign traffic only.')
     p.add_argument('--duration', type=int, default=300,
                    help='seconds the client scripts run (and, with --headless, how long the '
                         'simulation lasts). Default 300.')
@@ -87,7 +91,6 @@ def parse_args():
         p.error('need at least 1 switch, and 1-200 hosts per switch')
     args.hosts_per_switch = counts
 
-    args.attacks = [a.strip().upper() for a in args.attacks.split(',') if a.strip()]
     args.output = os.path.abspath(args.output)
 
     valid_hosts = {f's{i}h{h}' for i, c in enumerate(counts, 1) for h in range(1, c + 1)}
@@ -106,21 +109,10 @@ class LinuxRouter(Node):
         super(LinuxRouter, self).terminate()
 
 
-def launch_attacks(net, attacks, server_ip, duration):
-    """HOOK: start the attack traffic here.
-
-    Called after the benign clients are running and the capture is going.
-    Args:
-        net       -- the Mininet object (net.get('s2h1') gives a host; host.cmd(...) runs a command in it)
-        attacks   -- list of upper-cased attack names from --attacks, e.g. ['GET', 'SYN']
-        server_ip -- IP of the victim/server host
-        duration  -- seconds the run lasts; keep attacks within this window
-
-    Launch attacks in the background (append '&' to the command) so this returns
-    immediately, and write any ground-truth labels you need (attacker IPs, attack
-    type, start/stop times) to a file in the output directory.
-    """
-    print(f'[attacks] hook not implemented yet. Requested: {", ".join(attacks)}')
+def traffic_hosts(net, server_host):
+    """Real sXhY endpoints eligible to run benign traffic -- excludes the
+    server itself and r0, which is the router, not an endpoint."""
+    return [h for h in net.hosts if h.name != server_host and h.name != 'r0']
 
 
 def fix_ownership(path):
@@ -132,9 +124,17 @@ def fix_ownership(path):
 
 def run(args):
     # Turn SIGTERM (what the TUI's Stop button sends) into the same cleanup path as Ctrl+C.
+    # Once cleanup has started, a repeat signal (e.g. a double-click on Stop) is
+    # ignored instead of raising a second KeyboardInterrupt, which would otherwise
+    # land inside the `finally` block below (e.g. mid-mergecap) with no surrounding
+    # try/except, crash the script, and leave Mininet state half torn-down.
+    cleaning_up = False
+
     def _on_sigterm(signum, frame):
-        raise KeyboardInterrupt
+        if not cleaning_up:
+            raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, _on_sigterm)
+    signal.signal(signal.SIGINT, _on_sigterm)
 
     os.makedirs(args.output, exist_ok=True)
     fix_ownership(args.output)
@@ -205,19 +205,19 @@ def run(args):
             r0.cmd(f'tcpdump -Z root -i {iface} -w {tmp} &')
         time.sleep(1)  # let tcpdump attach before traffic starts flowing
 
-        print(f'Starting client_script.py on every host except {args.server_host}...')
-        for host in net.hosts:
-            if host.name == args.server_host:
-                continue
+        benign_hosts = traffic_hosts(net, args.server_host)
+        print(f'Starting client_script.py on {len(benign_hosts)} benign host(s) '
+              f'(excluding {args.server_host} and r0)...')
+        for host in benign_hosts:
             host.cmd(f'{CLIENT_SCRIPT} {server_ip} {args.duration} '
                      f'> /tmp/{host.name}_client.log 2>&1 &')
 
-        if args.attacks:
-            launch_attacks(net, args.attacks, server_ip, args.duration)
-
-        print(f'\nAll {len(net.hosts) - 1} clients are now hitting {args.server_host} '
-              f'({server_ip}) for {args.duration}s, captured to {capture_file}.')
-        print('From Windows, try: ping 10.0.1.11   # first host on s1\'s subnet\n')
+        print(f'\n{len(benign_hosts)} benign client(s) are now hitting '
+              f'{args.server_host} ({server_ip}) for {args.duration}s, '
+              f'captured to {capture_file}.')
+        print('From Windows, try: ping 10.0.1.11   # first host on s1\'s subnet')
+        print('To attack, run your own traffic from a SEPARATE WSL terminal while '
+              'this is running, and label it yourself against the capture timestamps.\n')
         sys.stdout.flush()
 
         if args.headless:
@@ -229,6 +229,7 @@ def run(args):
     except KeyboardInterrupt:
         print('\nInterrupted, cleaning up...')
     finally:
+        cleaning_up = True  # ignore any further Stop/Ctrl+C from here on; see _on_sigterm above
         print('\nStopping capture and traffic generators...')
         r0.cmd('pkill -SIGTERM tcpdump')
         time.sleep(1)  # let tcpdump flush and close the pcap cleanly

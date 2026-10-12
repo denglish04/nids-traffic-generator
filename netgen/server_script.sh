@@ -1,28 +1,28 @@
 #!/bin/bash
-# Run this on a "server" host in Mininet, e.g. h2
-# Right-click h2 in MiniEdit -> Terminal, then: bash server_setup.sh
+# Started automatically by router_wsl_topo.py on --server-host.
+# Mininet hosts already run as root inside their namespace, so no sudo
+# needed (and sudo may not even be configured in a minimal rootfs).
 
-echo "Starting services on $(hostname)..."
+echo "[server] starting services on $(hostname) ..."
 
-# Make sure tools are installed (only needs to happen once, shared filesystem)
-sudo apt install -y python3 iperf iperf3 2>/dev/null
+command -v python3 >/dev/null || { echo "[server] python3 not found"; exit 1; }
+command -v iperf   >/dev/null || echo "[server] WARNING: iperf not found (apt install iperf)"
+command -v iperf3  >/dev/null || echo "[server] WARNING: iperf3 not found (apt install iperf3)"
 
-# HTTP server on port 80 (background)
-sudo python3 -m http.server 80 > /tmp/http_server.log 2>&1 &
-echo "HTTP server started on port 80 (PID $!)"
+mkdir -p /tmp/www
+echo "ok" > /tmp/www/index.html
+cd /tmp/www || exit 1
 
-# iperf (legacy) server on default port 5001 (background)
-iperf -s > /tmp/iperf_server.log 2>&1 &
-echo "iperf server started on port 5001 (PID $!)"
+python3 -m http.server 80 > /tmp/http_server.log 2>&1 &
+echo "[server] http.server pid $!"
 
-# iperf3 server on port 5201 (background) - gives you a UDP-capable option too
-iperf3 -s > /tmp/iperf3_server.log 2>&1 &
-echo "iperf3 server started on port 5201 (PID $!)"
+iperf -s -p 5001 > /tmp/iperf_server.log 2>&1 &
+echo "[server] iperf pid $!"
 
-echo ""
-echo "This host's IP addresses:"
-ip -4 addr show | grep inet | grep -v 127.0.0.1
+iperf3 -s -p 5201 > /tmp/iperf3_server.log 2>&1 &
+echo "[server] iperf3 pid $!"
 
-echo ""
-echo "Servers running. Leave this terminal open."
-echo "To stop everything later: sudo pkill -f 'http.server'; pkill iperf; pkill iperf3"
+echo "[server] ready"
+# Keep this script alive; it's launched with a trailing '&' by the
+# topology script, and gets pkill'd (http.server / iperf / iperf3) on cleanup.
+wait

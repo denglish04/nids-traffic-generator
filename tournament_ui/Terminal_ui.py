@@ -7,8 +7,10 @@ Setup:
     python tui.py
 
 The UI only collects settings and launches your existing simulation script as
-a subprocess, streaming its output into the log pane. Edit ATTACKS below
-to match the attack names your launch_attacks() hook understands.
+a subprocess, streaming its output into the log pane. router_wsl_topo.py
+only generates benign traffic now -- run your attack separately (e.g. from
+a second WSL terminal) while a run is in progress, and label it yourself
+against the capture's timestamps.
 """
 
 import asyncio
@@ -25,20 +27,12 @@ from textual.widgets import (
     Input,
     Label,
     RichLog,
-    SelectionList,
 )
-
-# --- EDIT THESE ------------------------------------------------------------
-
-ATTACKS = [  # MHDDoS methods; trim to the ones you actually use
-    "GET", "POST", "STRESS", "SLOW", "COOKIE", "BYPASS", "APACHE",  # layer 7
-    "TCP", "UDP", "SYN", "ICMP", "NTP", "DNS", "VSE",               # layer 4
-]
 
 SIM_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../netgen/router_wsl_topo.py")
 
 
-def build_command(switches: str, hosts: str, attacks: list[str], duration: int, outdir: str) -> list[str]:
+def build_command(switches: str, hosts: str, duration: int, outdir: str) -> list[str]:
     """Turn the form values into the command that runs the simulation."""
     cmd = [
         "python3", SIM_SCRIPT,
@@ -48,8 +42,6 @@ def build_command(switches: str, hosts: str, attacks: list[str], duration: int, 
         "--output", os.path.abspath(outdir),
         "--headless",  # no keyboard in the TUI, so skip the Mininet CLI
     ]
-    if attacks:
-        cmd += ["--attacks", ",".join(attacks)]
     if os.geteuid() != 0:
         cmd = ["sudo", "-n"] + cmd  # -n: fail instead of prompting (run `sudo -v` first)
     return cmd
@@ -63,7 +55,6 @@ class DataGenApp(App):
     CSS = """
     #form { width: 38; padding: 1 2; border-right: solid $primary; }
     #form Label { margin-top: 1; }
-    #attacks { height: 10; }
     #buttons { height: auto; margin-top: 1; }
     #buttons Button { margin-right: 1; }
     #log { padding: 0 1; }
@@ -80,8 +71,6 @@ class DataGenApp(App):
                 yield Input("4", type="integer", id="switches")
                 yield Label("Hosts per switch (3 or 3,5,2,4)")
                 yield Input("3", id="hosts")
-                yield Label("Attacks (space to toggle, none = benign only)")
-                yield SelectionList(*[(a, a, False) for a in ATTACKS], id="attacks")
                 yield Label("Duration per run (seconds)")
                 yield Input("60", type="integer", id="duration")
                 yield Label("Output folder")
@@ -108,10 +97,9 @@ class DataGenApp(App):
     def start(self) -> None:
         switches = self.query_one("#switches", Input).value or "4"
         hosts = self.query_one("#hosts", Input).value or "3"
-        attacks = list(self.query_one("#attacks", SelectionList).selected)
         duration = self.query_one("#duration", Input).value or "60"
         outdir = self.query_one("#outdir", Input).value or "captures"
-        self.run_simulation(build_command(switches, hosts, attacks, int(duration), outdir))
+        self.run_simulation(build_command(switches, hosts, int(duration), outdir))
 
     @on(Button.Pressed, "#stop")
     async def stop(self) -> None:
