@@ -15,6 +15,8 @@ import sys
 import time
 import numpy as np
 import torch
+from eval_common import node_split
+
 
 from eval_common import (
     DEFAULT_DATASET, default_model, model_base_from, load_graph,
@@ -42,7 +44,11 @@ model = NodeClassifierGNN(node_in=node_features.shape[1], hidden=64, out=2).to(d
 load_state(model, MODEL_FILE, device)
 
 # ── Forward pass ─────────────────────────────────────────────────────────────
-eval_idx, split = select_eval_indices(labels_np, model_base, DATASET)
+if model_base == DATASET:
+    _, eval_idx = node_split(labels_np)
+    split = "holdout_test"
+else:
+    eval_idx, split = np.arange(len(labels_np)), "full"
 
 print("Running inference...", flush=True)
 t0 = time.time()

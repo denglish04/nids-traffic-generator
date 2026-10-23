@@ -13,13 +13,14 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-sys.path.insert(0, ROOT)   # netgenfeature_schema.py lives one level up
+sys.path.insert(0, ROOT)
 
 import torch
 import torch.nn.functional as F
 import numpy as np
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import classification_report
+from eval_common import node_split
 
 from models import NodeClassifierGNN
 from netgenfeature_schema import CANONICAL_DIM
@@ -43,9 +44,9 @@ if graph_dim is not None and graph_dim != CANONICAL_DIM:
         f"Rebuild graphs with the preprocess script."
     )
 
-node_features = graph['node_features']   # [num_nodes, CANONICAL_DIM]
-node_labels   = graph['node_labels']     # [num_nodes]
-edge_index    = graph['edge_index']      # [2, num_edges]
+node_features = graph['node_features']
+node_labels   = graph['node_labels']
+edge_index    = graph['edge_index']
 num_nodes     = graph['num_nodes']
 node_type     = graph.get('node_type', 'node')
 
@@ -62,21 +63,24 @@ if (class_counts == 0).any():
                      "flow marks both endpoints malicious, so everything can end up 1.)")
 
 # ─────────────────────────────────────────────
-# TRAIN / TEST SPLIT
+# TRAIN / TEST SPLIT (nodes, stratified)
 # ─────────────────────────────────────────────
-train_idx, test_idx = train_test_split(
-    np.arange(num_nodes), test_size=0.2, random_state=42,
-    stratify=node_labels.numpy() if class_counts.min() >= 2 else None,
-)
+labels_np = node_labels.numpy()
+train_idx, test_idx = node_split(labels_np)
 train_mask = torch.zeros(num_nodes, dtype=torch.bool)
 test_mask  = torch.zeros(num_nodes, dtype=torch.bool)
 train_mask[train_idx] = True
 test_mask[test_idx]   = True
 
+print(f"Train: {(labels_np[train_idx]==0).sum()} benign / {(labels_np[train_idx]==1).sum()} malicious "
+      f"| Test: {(labels_np[test_idx]==0).sum()} benign / {(labels_np[test_idx]==1).sum()} malicious",
+      flush=True)
+
 # ─────────────────────────────────────────────
-# WEIGHTED LOSS
+# WEIGHTED LOSS (from the train split; no resampling for nodes)
 # ─────────────────────────────────────────────
-weights = 1.0 / class_counts.float()
+train_counts = torch.bincount(node_labels[train_mask], minlength=2).clamp(min=1)
+weights = 1.0 / train_counts.float()
 weights = weights / weights.sum()
 print(f"Class weights: benign={weights[0]:.4f}  malicious={weights[1]:.4f}", flush=True)
 

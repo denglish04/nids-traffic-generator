@@ -91,17 +91,41 @@ if (class_counts == 0).any():
 # ─────────────────────────────────────────────
 # TRAIN / TEST SPLIT
 # ─────────────────────────────────────────────
+labels_np = edge_labels.numpy()
 train_idx, test_idx = train_test_split(
     np.arange(num_edges), test_size=0.2, random_state=42,
-    stratify=edge_labels.numpy() if class_counts.min() >= 2 else None,
+    stratify=labels_np if class_counts.min() >= 2 else None,
 )
+
+# ─────────────────────────────────────────────
+# REBALANCE TRAIN INDICES ONLY (test stays untouched)
+# ─────────────────────────────────────────────
+rng = np.random.default_rng(42)
+ATTACK_CAP = 4000   # flood flows are near-identical, so more adds little
+
+train_y     = labels_np[train_idx]
+benign_idx  = train_idx[train_y == 0]
+attack_idx  = train_idx[train_y == 1]
+
+if len(attack_idx) > ATTACK_CAP:
+    attack_idx = rng.choice(attack_idx, size=ATTACK_CAP, replace=False)
+
+# oversample benign (with replacement) up to the attack count
+benign_idx = rng.choice(benign_idx, size=len(attack_idx), replace=True)
+
+train_idx = rng.permutation(np.concatenate([benign_idx, attack_idx]))
+print(f"Train after rebalance: {(labels_np[train_idx]==0).sum()} benign / "
+      f"{(labels_np[train_idx]==1).sum()} attack "
+      f"(test: {(labels_np[test_idx]==0).sum()} / {(labels_np[test_idx]==1).sum()})")
+
 train_idx = torch.tensor(train_idx)
 test_idx  = torch.tensor(test_idx)
 
 # ─────────────────────────────────────────────
 # WEIGHTED LOSS
 # ─────────────────────────────────────────────
-weights = 1.0 / class_counts.float()
+train_counts = torch.bincount(edge_labels[train_idx], minlength=2)
+weights = 1.0 / train_counts.float()
 weights = weights / weights.sum()
 print(f"Class weights: benign={weights[0]:.4f}  attack={weights[1]:.4f}", flush=True)
 

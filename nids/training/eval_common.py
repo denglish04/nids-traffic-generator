@@ -40,6 +40,18 @@ def resolve(path) -> Path:
     return q if q.exists() else p
 
 
+def node_split(labels_np, seed=42, test_frac=0.2):
+    """Node split that guarantees >=1 malicious node in test (when >=2 exist)."""
+    rng = np.random.default_rng(seed)
+    mal = np.where(labels_np == 1)[0]
+    ben = np.where(labels_np == 0)[0]
+    n_mal_test = max(1, round(len(mal) * test_frac)) if len(mal) > 1 else 0
+    n_ben_test = max(1, round(len(ben) * test_frac))
+    test = np.concatenate([rng.choice(mal, n_mal_test, replace=False),
+                           rng.choice(ben, n_ben_test, replace=False)])
+    train = np.setdiff1d(np.arange(len(labels_np)), test)
+    return np.sort(train), np.sort(test)
+
 def default_model(kind: str) -> str:
     return str(Path(ROOT) / "models" / f"{DEFAULT_DATASET}_{kind}_trained.pth")
 
