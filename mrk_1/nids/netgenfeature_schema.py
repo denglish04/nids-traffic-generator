@@ -1,10 +1,16 @@
 """
 netgenfeature_schema.py — Canonical feature schema (original 45-slot layout)
-plus the NETGEN (NFStream-style CSV) column map.
+plus the NETGEN (NFStream-style CSV) column map, PLUS 8 new slots (45-52)
+and UNIFIED_SESSION_COL_MAP for unified_sessions_labeled.csv (sessions that
+cover both L3 flow traffic and L2 ARP traffic, from build_unified_sessions.py).
 
 Self-contained: contains CANONICAL_FEATURES, UNSW/NF maps, NETGEN_COL_MAP,
-add_netgen_derived, build_canonical_features and verify_canonical.
-Do NOT reorder CANONICAL_FEATURES after training.
+UNIFIED_SESSION_COL_MAP, add_netgen_derived, build_canonical_features and
+verify_canonical.
+Do NOT reorder CANONICAL_FEATURES after training -- the new slots are
+APPENDED at the end (45-52) for exactly this reason: existing checkpoints
+trained against CANONICAL_DIM=45 read the first 45 columns the same way
+they always did; only CANONICAL_DIM itself changes, from 45 to 53.
 """
 
 import numpy as np
@@ -35,10 +41,27 @@ CANONICAL_FEATURES = [
     "pkts_512_1024", "pkts_1024_1514",                                   # 40-41
     # Connection-level context
     "ct_state_ttl", "ct_srv_src", "ct_srv_dst",                          # 42-44
+
+    # ── NEW: L2/combined-traffic slots (unified_sessions_labeled.csv) ──────
+    # These exist because a unified session (see build_unified_sessions.py)
+    # covers BOTH IP flows and ARP claims in one table, and ARP has no flow
+    # 5-tuple, no directional byte/packet split, no TCP/ports -- these slots
+    # are what actually distinguishes an ARP session from a flow session and
+    # from each other, instead of every ARP row landing on an identical
+    # all-zero vector (the bug this whole patch exists to avoid).
+    "is_arp",                     # 45 -- 1.0 if this session is ARP traffic, else 0.0
+    "has_ip_layer",                # 46 -- 1.0 if this session carries an IP layer at all
+    "arp_request_frac",            # 47 -- fraction of this session's packets that were ARP requests
+    "arp_reply_frac",              # 48 -- fraction that were ARP replies (the spoofed-claim case)
+    "total_bytes",                 # 49 -- combined (not directional) byte count for the session
+    "total_pkts",                  # 50 -- combined packet count
+    "bytes_per_sec",               # 51 -- combined throughput (session-level, not per-direction)
+    "pkts_per_sec",                # 52 -- combined packet rate -- this is what captures an
+                                    #        `arpspoof -r 2` session's repeated-claim cadence
 ]
 
-CANONICAL_DIM = len(CANONICAL_FEATURES)   # 45
-assert CANONICAL_DIM == 45
+CANONICAL_DIM = len(CANONICAL_FEATURES)   # 53
+assert CANONICAL_DIM == 53
 
 UNSW_COL_MAP = {
     "bytes_in": "sbytes", "bytes_out": "dbytes",
@@ -83,7 +106,7 @@ NF_COL_MAP = {
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# NETGEN (NFStream-style CSV)
+# NETGEN (NFStream-style CSV) -- legacy, flow-only (flows_labeled.csv)
 #   Run add_netgen_derived(df) before build_canonical_features(df, NETGEN_COL_MAP)
 # ─────────────────────────────────────────────────────────────────────────────
 NETGEN_COL_MAP = {
@@ -132,11 +155,88 @@ def add_netgen_derived(df):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# UNIFIED SESSIONS (build_unified_sessions.py output: unified_sessions_labeled.csv)
+#   Covers BOTH L3 flow sessions and L2 ARP sessions in one table/schema.
+#   No add_*_derived() needed -- is_arp_request_frac/arp_reply_frac are
+#   computed directly below from columns the session builder already emits.
+#
+#   FIDELITY NOTE: only `duration` and `protocol` map onto the ORIGINAL 45
+#   flow-oriented slots below -- everything else flow-specific (directional
+#   bytes_in/out, pkts_in/out, TCP flags, window, RTT, jitter, packet-size
+#   histogram, ct_*) is intentionally left UNMAPPED (zero) here, because
+#   unified_sessions_labeled.csv doesn't currently track per-direction stats
+#   or TCP-level detail -- it was built for breadth (every layer, one table)
+#   over depth (per-flow richness). If that richness matters later, extend
+#   build_unified_sessions.py's session aggregation (direction-aware
+#   byte/packet counts, TCP flag OR-reduction, inter-arrival stats for
+#   jitter/RTT) rather than trying to fake it here.
+# ─────────────────────────────────────────────────────────────────────────────
+UNIFIED_SESSION_COL_MAP = {
+    "duration":  "duration_s",   # seconds, not ms like NETGEN_COL_MAP -- z-scoring
+                                   # strips absolute units, so this is fine as-is
+    "protocol":  "proto",         # IP protocol number as a string ('6','17','1', or
+                                   # NaN/'L2' for non-IP traffic -- see note below)
+
+    "is_arp":            "is_arp",
+    "has_ip_layer":       "has_ip_layer",
+    "total_bytes":        "byte_count",
+    "total_pkts":         "packet_count",
+    "bytes_per_sec":      "bytes_per_s",
+    "pkts_per_sec":       "packets_per_s",
+    # arp_request_frac / arp_reply_frac are NOT in this map -- they need a
+    # division (arp_request_count / packet_count) that build_canonical_features()
+    # can't express as a straight column lookup. Call
+    # add_unified_session_derived(df) first, same pattern as
+    # add_netgen_derived() for the legacy NETGEN map.
+}
+
+
+def add_unified_session_derived(df):
+    """Add the ratio columns UNIFIED_SESSION_COL_MAP's arp_request_frac/
+    arp_reply_frac slots need -- same pattern as add_netgen_derived().
+
+    Also normalizes `proto`: build_unified_sessions.py writes the literal
+    string 'L2' into ip_proto for non-IP (ARP) sessions (see build_flow_keys
+    in that script), which is not a real IP protocol number. Coerced to NaN
+    here so it z-scores as "missing" rather than polluting the protocol
+    column with a non-numeric sentinel value.
+    """
+    eps = 1  # packet-count floor to avoid division by zero on an empty session
+    pkts = df["packet_count"].clip(lower=eps)
+    df["_arp_request_frac"] = df["arp_request_count"] / pkts
+    df["_arp_reply_frac"] = df["arp_reply_count"] / pkts
+
+    import pandas as pd
+    df["proto"] = pd.to_numeric(df["proto"], errors="coerce")
+
+    return df
+
+
+# arp_request_frac/arp_reply_frac point at the derived columns, not the raw
+# ones -- added here (after add_unified_session_derived is defined) rather
+# than inline above so the function is already in scope if anyone imports
+# UNIFIED_SESSION_COL_MAP and add_unified_session_derived together and
+# wonders why these two keys were "missing" from the literal dict above.
+UNIFIED_SESSION_COL_MAP["arp_request_frac"] = "_arp_request_frac"
+UNIFIED_SESSION_COL_MAP["arp_reply_frac"] = "_arp_reply_frac"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # CORE FUNCTIONS
 # ─────────────────────────────────────────────────────────────────────────────
 
 def build_canonical_features(df, col_map: dict) -> np.ndarray:
-    """[len(df), CANONICAL_DIM] float32, z-scored per column; unmapped slots = 0."""
+    """[len(df), CANONICAL_DIM] float32, z-scored per column; unmapped slots = 0.
+
+    NOTE (flagged for the caller's planned patch, not fixed here): this
+    z-scores each slot using mean()/std() over WHATEVER rows are passed in
+    one call. If flow rows and ARP rows go through together, the zeros one
+    row-type contributes to the other's slots will skew that slot's mean/std
+    for the rows where it's actually meaningful. Scoping normalization to
+    only the rows where each slot structurally applies (e.g. using
+    has_ip_layer to mask which rows count toward bytes_in's mean/std) is the
+    fix -- noted here as context for that patch, not applied in this file.
+    """
     N = len(df)
     out = np.zeros((N, CANONICAL_DIM), dtype=np.float32)
 

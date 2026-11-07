@@ -1,0 +1,5 @@
+
+# Packet captures are too large for GitHub (100 MB limit). Do not commit.
+# Host them elsewhere and link in the README.
+*.pcap
+*.pcapng
