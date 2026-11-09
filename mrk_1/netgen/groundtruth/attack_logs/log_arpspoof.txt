@@ -1,0 +1,5 @@
+run_id,start,end,attack_type,src_ip,dst_ip,dst_port,threads,status
+25e2caf8,2026-11-03T23:43:42+00:00,,ARPSPOOF,10.0.1.138,10.0.1.188,,1,running
+25e2caf8,2026-11-03T23:43:42+00:00,2026-11-03T23:44:07+00:00,ARPSPOOF,10.0.1.138,10.0.1.188,,1,interrupted
+6087fccd,2026-11-03T23:45:08+00:00,,ARPSPOOF,10.0.1.138,10.0.1.188,,1,running
+6087fccd,2026-11-03T23:45:08+00:00,2026-11-03T23:45:38+00:00,ARPSPOOF,10.0.1.138,10.0.1.188,,1,interrupted
