@@ -1,0 +1,9 @@
+{
+  "subnets": [
+    {"name": "s1", "hosts": 30},
+    {"name": "s2", "hosts": 10},
+    {"name": "s3", "hosts": 45}
+  ],
+  "router": true,
+  "server": {"subnet": "s1", "index": 0}
+}
