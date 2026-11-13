@@ -17,6 +17,11 @@ to produce. Each run randomizes its own parameters within the class's
 spec range, so repeated invocations across hosts naturally produce
 varied-but-on-spec samples.
 
+If CALIBRATION_PATH (active_params.json next to this file) exists and
+targets a (class, parameter) pair, that value overrides the random
+choice. start_sim.py rewrites this file before every pull, so the
+bandit's chosen value reaches the traffic.
+
 Usage:
   traffic_gen.py --mode normal   --target 10.0.0.2 --duration 5
   traffic_gen.py --mode portscan --target 10.0.0.2 --duration 5
@@ -25,6 +30,8 @@ Usage:
 """
 
 import argparse
+import json
+import os
 import random
 import socket
 import time
@@ -32,6 +39,55 @@ import time
 from scapy.all import IP, TCP, RandShort, send, conf
 
 conf.verb = 0
+
+# start_sim.py imports this name via get_calibration_path().
+CALIBRATION_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), 'active_params.json')
+
+
+CLASS_FOR_MODE = {
+    'normal': 'NORMAL',
+    'portscan': 'PORT_SCAN',
+    'synflood': 'DOS_SYN_FLOOD',
+    'dnsexfil': 'DNS_EXFILTRATION',
+}
+
+
+def active_param(mode, name, default):
+    """Return the bandit's chosen value for (mode, name) if the active-
+    params file targets it; otherwise return `default` (the random value).
+
+    Accepted file formats:
+      {"class_name": "synflood", "param_name": "rate", "value": 200}
+      {"synflood": {"rate": 200}}
+    The result is cast to the type of `default` (int stays int).
+    """
+    try:
+        with open(CALIBRATION_PATH) as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        return default
+
+    # start_sim.py writes the class name (e.g. 'PORT_SCAN'), while this
+    # script is called with the mode ('portscan'); accept either.
+    keys = (mode, CLASS_FOR_MODE[mode])
+
+    value = None
+    if isinstance(cfg, dict):
+        if cfg.get('class_name') in keys and cfg.get('param_name') == name:
+            value = cfg.get('value')
+        else:
+            for k in keys:
+                if isinstance(cfg.get(k), dict):
+                    value = cfg[k].get(name)
+                    break
+
+    if value is None:
+        return default
+    try:
+        return type(default)(value)
+    except (TypeError, ValueError):
+        return default
 
 
 def rate_loop(duration, rate, send_fn):
@@ -53,7 +109,7 @@ def gen_normal(target, duration):
     Requires something listening on the chosen ports (server_script.sh
     or the fallback HTTP server started by dataset_topology.py).
     """
-    rate = random.uniform(10, 45)
+    rate = active_param('normal', 'rate', random.uniform(10, 45))
     ports = random.sample([80, 443, 8080], k=random.choice([1, 2]))
     udp_fraction = random.uniform(0.2, 0.45)
 
@@ -88,8 +144,8 @@ def gen_portscan(target, duration):
     Pure SYN scan: wide destination-port sweep, >90% SYN ratio,
     elevated (but not flood-level) packet rate.
     """
-    rate = random.uniform(15, 50)
-    n_ports = random.randint(25, 70)
+    rate = active_param('portscan', 'rate', random.uniform(15, 50))
+    n_ports = active_param('portscan', 'n_ports', random.randint(25, 70))
     ports = random.sample(range(1, 65535), n_ports)
     idx = [0]
 
@@ -108,7 +164,7 @@ def gen_synflood(target, duration):
     Volumetric half-open flood: 150-350 pkts/s, 100% TCP, >96% SYN,
     targeting a single fixed web port.
     """
-    rate = random.uniform(150, 350)
+    rate = active_param('synflood', 'rate', random.uniform(150, 350))
     port = random.choice([80, 443])
 
     def one_cycle():
@@ -124,7 +180,7 @@ def gen_dnsexfil(target, duration):
     server is required on the target - these are fire-and-forget UDP
     datagrams shaped like DNS queries.
     """
-    rate = random.uniform(10, 40)
+    rate = active_param('dnsexfil', 'query_rate', random.uniform(10, 40))
     alphabet = '0123456789abcdefghijklmnopqrstuvwxyz'
 
     def random_label(n):

@@ -1,0 +1,14 @@
+{
+  "PORT_SCAN": {
+    "param_name": "n_ports",
+    "best_value": 70.0
+  },
+  "DOS_SYN_FLOOD": {
+    "param_name": "rate",
+    "best_value": 250.0
+  },
+  "DNS_EXFILTRATION": {
+    "param_name": "query_rate",
+    "best_value": 40.0
+  }
+}
