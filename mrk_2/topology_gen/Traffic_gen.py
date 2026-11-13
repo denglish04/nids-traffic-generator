@@ -57,9 +57,8 @@ def active_param(mode, name, default):
     """Return the bandit's chosen value for (mode, name) if the active-
     params file targets it; otherwise return `default` (the random value).
 
-    Accepted file formats:
-      {"class_name": "synflood", "param_name": "rate", "value": 200}
-      {"synflood": {"rate": 200}}
+    File format written by start_sim.py (keyed by class name):
+      {"DOS_SYN_FLOOD": {"param_name": "rate", "best_value": 250.0}, ...}
     The result is cast to the type of `default` (int stays int).
     """
     try:
@@ -68,19 +67,12 @@ def active_param(mode, name, default):
     except (OSError, ValueError):
         return default
 
-    # start_sim.py writes the class name (e.g. 'PORT_SCAN'), while this
-    # script is called with the mode ('portscan'); accept either.
-    keys = (mode, CLASS_FOR_MODE[mode])
-
+    # The file is keyed by class name ('PORT_SCAN'); this script is called
+    # with the mode ('portscan'), so translate.
     value = None
-    if isinstance(cfg, dict):
-        if cfg.get('class_name') in keys and cfg.get('param_name') == name:
-            value = cfg.get('value')
-        else:
-            for k in keys:
-                if isinstance(cfg.get(k), dict):
-                    value = cfg[k].get(name)
-                    break
+    entry = cfg.get(CLASS_FOR_MODE[mode]) if isinstance(cfg, dict) else None
+    if isinstance(entry, dict) and entry.get('param_name') == name:
+        value = entry.get('best_value')
 
     if value is None:
         return default
