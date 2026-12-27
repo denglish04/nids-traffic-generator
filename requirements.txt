@@ -1,0 +1,9 @@
+matplotlib
+mininet
+nfstream
+numpy
+pandas
+scapy
+scikit-learn
+textual
+torch

@@ -1,0 +1,12 @@
+[submodule "mrk_1/intruder/MHDDoS"]
+	path = mrk_1/intruder/MHDDoS
+	url = https://github.com/MatrixTM/MHDDoS.git
+[submodule "mrk_2/defenders/rule_based/NIDS"]
+	path = mrk_2/defenders/rule_based/NIDS
+	url = https://github.com/kiransamantha995/NIDS
+[submodule "mrk_2/defenders/rule_based/NIDS-Rule-Based-Detection-Algorithm"]
+	path = mrk_2/defenders/rule_based/NIDS-Rule-Based-Detection-Algorithm
+	url = https://github.com/milianileopoldo/NIDS-Rule-Based-Detection-Algorithm
+[submodule "mrk_2/defenders/rule_based/ThreatX"]
+	path = mrk_2/defenders/rule_based/ThreatX
+	url = https://github.com/Holmes-R/ThreatX
